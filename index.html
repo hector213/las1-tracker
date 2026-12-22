@@ -8738,7 +8738,8 @@ function renderHRRecords(records) {
  </tr>
  </thead>
  <tbody>
- ${filtered.map((r, i) => {
+ ${filtered.map((r) => {
+ const i = records.indexOf(r); // index into the full list, so buttons hit the right record when filtered
  const sigs = r.signatures || {};
  const sigBadges = ['employee','manager','witness']
  .filter(k => sigs[k])
@@ -8937,6 +8938,128 @@ window.deleteHRRecord = async (idx) => {
  }
 };
 
+// Text blocks that may be edited in a saved HR document. Signatures and their dates are never editable.
+function _hrEditableBlocks(d) {
+ const LOCKED = '.sig-table, .sig-canvas-wrap, .sig-img-wrap, [id^="sigdate-"], #sigExpandOverlay, #action-bar, #save-status, #hr-edit-bar, style, script, button, canvas';
+ const picked = [];
+ d.body.querySelectorAll('*').forEach(el => {
+ if (el.closest(LOCKED) || el.querySelector('.sig-img-wrap, [id^="sigdate-"]')) return;
+ if (picked.some(p => p.contains(el))) return;
+ const hasText = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+ if (!hasText || /^[✓✗☐☑]$/.test(el.textContent.trim())) return;
+ picked.push(el);
+ });
+ return picked;
+}
+
+// Toolbar + inline editing for the HR document view window
+function _hrAttachEditor(win, r) {
+ const d = win.document;
+ const canEdit = roleAtLeast('admin');
+ let blocks = [], editing = false, saving = false;
+
+ const style = d.createElement('style');
+ style.id = 'hr-edit-style';
+ style.textContent = `
+ #hr-edit-bar { position:sticky;top:0;z-index:9999;background:#1a2744;color:#fff;padding:10px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font:13px Arial,sans-serif; }
+ #hr-edit-bar button { padding:7px 16px;border:none;border-radius:5px;color:#fff;font-weight:700;font-size:13px;cursor:pointer; }
+ #hr-edit-bar button:disabled { opacity:.6;cursor:default; }
+ [data-hr-edit] { outline:1px dashed #f97316;outline-offset:1px;background:#fff7ed!important;cursor:text; }
+ [data-hr-edit]:focus { outline:2px solid #f97316; }
+ @media print { #hr-edit-bar { display:none!important; } [data-hr-edit] { outline:none!important;background:none!important; } }`;
+ d.head.appendChild(style);
+
+ const bar = d.createElement('div');
+ bar.id = 'hr-edit-bar';
+ d.body.insertBefore(bar, d.body.firstChild);
+
+ const addBtn = (label, bg, fn) => {
+ const b = d.createElement('button');
+ b.type = 'button'; b.textContent = label; b.style.background = bg; b.onclick = fn;
+ bar.appendChild(b);
+ return b;
+ };
+ const isDirty = () => blocks.some(b => b.el.innerHTML !== b.html);
+
+ const render = (msg) => {
+ bar.innerHTML = '';
+ const info = d.createElement('span');
+ info.style.flex = '1';
+ const log = r.editLog || [];
+ const last = log[log.length - 1];
+ info.textContent = msg || (editing
+ ? 'Editing: click any highlighted text to fix it. Signatures are locked.'
+ : last ? `Last edited ${new Date(last.editedAt).toLocaleString()} by ${last.editedBy}` : '');
+ if (last) info.title = log.map(e => `${new Date(e.editedAt).toLocaleString()} - ${e.editedBy}\n` + (e.changes || []).map(c => `  "${c.from}" → "${c.to}"`).join('\n')).join('\n\n');
+ bar.appendChild(info);
+ if (editing) {
+ addBtn('Save', '#16a34a', save);
+ addBtn('Cancel', '#64748b', cancel);
+ } else {
+ if (canEdit) addBtn('Edit', '#f97316', start);
+ addBtn('Print', '#64748b', () => win.print());
+ }
+ };
+
+ const stop = () => {
+ blocks.forEach(b => { b.el.removeAttribute('contenteditable'); b.el.removeAttribute('data-hr-edit'); b.el.removeAttribute('spellcheck'); });
+ blocks = []; editing = false;
+ };
+
+ const start = () => {
+ blocks = _hrEditableBlocks(d).map(el => ({ el, html: el.innerHTML, text: el.innerText.trim() }));
+ blocks.forEach(({ el }) => {
+ try { el.contentEditable = 'plaintext-only'; } catch(e) { el.contentEditable = 'true'; }
+ el.setAttribute('spellcheck', 'true');
+ el.setAttribute('data-hr-edit', '');
+ });
+ editing = true;
+ render();
+ };
+
+ const cancel = () => {
+ if (isDirty() && !win.confirm('Discard your changes?')) return;
+ blocks.forEach(b => { b.el.innerHTML = b.html; });
+ stop();
+ render();
+ };
+
+ const save = async () => {
+ if (saving || !roleAtLeast('admin')) return;
+ const changes = blocks.filter(b => b.el.innerHTML !== b.html).map(b => ({ from: b.text, to: b.el.innerText.trim() }));
+ if (!changes.length) { stop(); render('No changes to save.'); return; }
+ if (r.submittedToHR && !win.confirm('This document was already submitted to HR. The copy they have will not change. Save anyway?')) return;
+
+ saving = true;
+ blocks.forEach(b => b.el.setAttribute('contenteditable', 'false'));
+ bar.querySelectorAll('button').forEach(b => { b.disabled = true; });
+ bar.querySelector('span').textContent = 'Saving…';
+ try {
+ const copy = d.documentElement.cloneNode(true);
+ copy.querySelectorAll('#hr-edit-bar, #hr-edit-style').forEach(el => el.remove());
+ copy.querySelectorAll('[data-hr-edit]').forEach(el => { ['contenteditable', 'data-hr-edit', 'spellcheck'].forEach(a => el.removeAttribute(a)); });
+ const update = {
+ documentHtml: '<!DOCTYPE html>' + copy.outerHTML,
+ editLog: [...(r.editLog || []), { editedAt: new Date().toISOString(), editedBy: await _getActorName(), changes }]
+ };
+ await updateDoc(doc(db, 'signedWarnings', r.id), update);
+ Object.assign(r, update);
+ const current = (window._hrRecords || []).find(x => x.id === r.id);
+ if (current && current !== r) Object.assign(current, update);
+ stop();
+ render('✓ Changes saved.');
+ } catch(e) {
+ blocks.forEach(({ el }) => { try { el.contentEditable = 'plaintext-only'; } catch(_) { el.contentEditable = 'true'; } });
+ render('Save failed: ' + e.message);
+ } finally {
+ saving = false;
+ }
+ };
+
+ win.addEventListener('beforeunload', (e) => { if (editing && isDirty()) { e.preventDefault(); e.returnValue = ''; } });
+ render();
+}
+
 window.viewHRRecord = (idx) => {
  const r = (window._hrRecords || [])[idx];
  if (!r) return;
@@ -8944,9 +9067,14 @@ window.viewHRRecord = (idx) => {
  // If the full document HTML was saved, open it directly
  if (r.documentHtml) {
  const win = window.open('', '_blank', 'width=1000,height=850,scrollbars=yes,resizable=yes');
+ if (!win) { alert('Pop-ups are blocked. Please allow pop-ups for this page.'); return; }
+ // Strip scripts so they don't re-run on an already-rendered document (would duplicate rows, then get saved on edit)
+ const parsed = new DOMParser().parseFromString(r.documentHtml, 'text/html');
+ parsed.querySelectorAll('script').forEach(s => s.remove());
  win.document.open();
- win.document.write(r.documentHtml);
+ win.document.write('<!DOCTYPE html>' + parsed.documentElement.outerHTML);
  win.document.close();
+ _hrAttachEditor(win, r);
  return;
  }
 
