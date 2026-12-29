@@ -18,7 +18,7 @@
 <script type="module">
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
-import { getFirestore, collection, collectionGroup, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, increment, deleteField, query, orderBy, limit, where } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { getFirestore, collection, collectionGroup, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, increment, deleteField, runTransaction, query, orderBy, limit, where } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 const firebaseConfig = {
  apiKey: "AIzaSyCMPDpzhZEWZjP9SptREKVSB4dmdhY5cpM",
@@ -5178,6 +5178,8 @@ function renderAttendanceLog() {
  ptsDisplay = `<span style="background:${pendingBadgeColor.bg};color:${pendingBadgeColor.color};font-size:0.72rem;font-weight:600;padding:2px 8px;border-radius:12px;border:1px solid ${pendingBadgeColor.border};white-space:nowrap">${isNcnsPending ? 'NCNS Pending' : isBereavementPending ? 'Bereavement Pending' : 'Pending'}</span>`;
  } else if (isExp) {
  ptsDisplay = `<span style="color:#9ca3af;text-decoration:line-through">+${storedPts % 1 === 0 ? storedPts : Number(storedPts).toFixed(1)}</span><span style="color:#9ca3af;font-size:0.75rem;margin-left:4px">(expired)</span>`;
+ } else if (e.waived) {
+ ptsDisplay = `<span style="color:#9ca3af;text-decoration:line-through;font-size:0.8rem;margin-right:5px">+${e.waivedPoints}</span><span style="color:#059669">0</span>`;
  } else {
  ptsDisplay = `<span style="color:${info.color}">+${storedPts % 1 === 0 ? storedPts : Number(storedPts).toFixed(1)}</span>`;
  }
@@ -5210,9 +5212,11 @@ function renderAttendanceLog() {
  <div class="att-entry-type" style="${isExp ? 'text-decoration:line-through;color:#9ca3af' : isPending ? 'color:#b45309;font-weight:600' : ''}">${info.label}</div>
  <div class="att-entry-meta">${formatDate(e.date)} · Logged by ${escapeHtml(e.addedBy || '?')}${e.createdAt ? ' at ' + new Date(e.createdAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true}) : ''}${e.departureTime ? ' · Left at ' + (h => `${h%12||12}:${e.departureTime.split(':')[1]} ${h>=12?'PM':'AM'}`)(+e.departureTime.split(':')[0]) : ''}</div>
  ${e.note ? `<div class="att-entry-note">"${escapeHtml(e.note)}"</div>` : ''}
+ ${e.waived ? `<div class="att-entry-meta" style="color:#059669"><i class="fas fa-eraser me-1"></i>Points zeroed by ${escapeHtml(e.waivedBy || '?')} on ${new Date(e.waivedAt).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}${e.waivedReason ? ' - ' + escapeHtml(e.waivedReason) : ''}</div>` : ''}
  ${pendingActions}
  </div>
  <div class="att-entry-pts">${ptsDisplay}</div>
+ ${roleAtLeast('admin') && !isExp && !isPending && (e.waived || storedPts > 0) ? `<button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-2" style="font-size:0.72rem;white-space:nowrap" onclick="setAttendanceZeroed('${e.id}',${!e.waived})" title="${e.waived ? 'Put the original points back' : 'Keep this event in the log but count it as 0 points'}">${e.waived ? 'Restore' : 'Zero out'}</button>` : ''}
  ${canEdit ? `<button class="btn btn-sm btn-link text-danger p-0 ms-1" onclick="deleteAttendance('${e.id}','${e.type}',${storedPts})"><i class="fas fa-times"></i></button>` : ''}
  </div>`;
  }).join('');
@@ -6986,6 +6990,55 @@ window.deleteAttendance = async (entryId, type, pts) => {
  });
 };
 
+// Zero out (or restore) the points on one attendance event. The event stays in the log.
+window.setAttendanceZeroed = async (entryId, zero) => {
+ if (!roleAtLeast('admin')) return;
+ const assocId = currentAssociateId;
+ const entry = lastAttendance.find(e => e.id === entryId);
+ if (!entry) return;
+ let reason = '';
+ if (zero) {
+ reason = prompt(`Zero out ${entry.points} point(s) for ${attTypeInfo(entry.type).label} on ${entry.date}?\n\nThe event stays in the log. Reason (optional):`);
+ if (reason === null) return;
+ } else if (!confirm(`Restore ${entry.waivedPoints} point(s) for this event?`)) return;
+
+ try {
+ const actor = await _getActorName();
+ const entryRef = doc(db, 'attendance', assocId, 'entries', entryId);
+ const assocRef = doc(db, 'associates', assocId);
+ // Transaction keeps the event and the associate's total in step
+ const result = await runTransaction(db, async (tx) => {
+ const eSnap = await tx.get(entryRef);
+ const aSnap = await tx.get(assocRef);
+ if (!eSnap.exists() || !aSnap.exists()) throw new Error('This record no longer exists.');
+ const e = eSnap.data(), a = aSnap.data();
+ if (e.expired || e.pending || !!e.waived === zero || (zero && !(e.points > 0))) throw new Error('This event was already changed. The list has been refreshed.');
+ const delta = zero ? -e.points : (e.waivedPoints || 0);
+ const oldPts = a.attendancePoints || 0;
+ const newPts = Math.max(0, Math.round((oldPts + delta) * 10) / 10);
+ // Same threshold tracking as adding or deleting an event
+ const crossings = { ...(a.attThresholdCrossings || {}) };
+ for (const tier of WARNING_TIERS) {
+ if (oldPts < tier.threshold && newPts >= tier.threshold) crossings[tier.key] = new Date().toISOString();
+ else if (oldPts >= tier.threshold && newPts < tier.threshold) delete crossings[tier.key];
+ }
+ tx.update(entryRef, zero
+ ? { points: 0, waived: true, waivedPoints: e.points, waivedBy: actor, waivedAt: new Date().toISOString(), waivedReason: reason.trim() }
+ : { points: e.waivedPoints || 0, waived: false, restoredBy: actor, restoredAt: new Date().toISOString() });
+ tx.update(assocRef, { attendancePoints: newPts, attThresholdCrossings: crossings });
+ return { attendancePoints: newPts, attThresholdCrossings: crossings };
+ });
+ const idx = allAssociates.findIndex(a => a.id === assocId);
+ if (idx !== -1) allAssociates[idx] = { ...allAssociates[idx], ...result };
+ } catch(err) {
+ alert('Could not update points: ' + err.message);
+ }
+ clearCache('attendance'); clearCache('milestones_firestore'); clearCache('todayAttStats');
+ recalcAttExpiry(assocId);
+ if (assocId === currentAssociateId) { listenAttendance(assocId); listenWarnings(assocId); }
+ checkPendingNotifications();
+};
+
 window.applyAttendancePoint = async (entryId) => {
  if (!roleAtLeast('lead')) return;
  if (!confirm('Apply 1 attendance point for this call out? This cannot be undone.')) return;
@@ -7932,6 +7985,8 @@ function renderTeamAttendance(entries) {
  const rowStyle = isExp ? 'cursor:pointer;opacity:0.55' : 'cursor:pointer';
  const ptsDisplay = isExp
  ? `<span style="text-decoration:line-through;color:#9ca3af">+${storedPts % 1 === 0 ? storedPts : Number(storedPts).toFixed(1)}</span>`
+ : e.waived
+ ? `<span style="text-decoration:line-through;color:#9ca3af;margin-right:4px">+${e.waivedPoints}</span><span style="color:#059669">0</span>`
  : `+${storedPts % 1 === 0 ? storedPts : Number(storedPts).toFixed(1)}`;
  return `<tr style="${rowStyle}" onclick="openProfile('${e.assocId}')">
  <td>${formatDate(e.date)}</td>
@@ -8182,7 +8237,7 @@ window.exportAttPointsLog = async function() {
  try {
   const today = new Date().toISOString().slice(0,10);
   const rows = [
-   _csvRow(['Associate','Department','Status','Date','Event Type','Note','Points','Added By','Expired','Created At']),
+   _csvRow(['Associate','Department','Status','Date','Event Type','Note','Points','Added By','Expired','Created At','Points Zeroed','Zeroed By','Zeroed Reason']),
   ];
   const assocMap = {};
   allAssociates.forEach(a => { assocMap[a.id] = a; });
@@ -8211,6 +8266,9 @@ window.exportAttPointsLog = async function() {
     e.addedBy || '',
     e.expired ? 'Yes' : 'No',
     (e.createdAt || '').slice(0,10),
+    e.waived ? e.waivedPoints : '',
+    e.waived ? (e.waivedBy || '') : '',
+    e.waived ? (e.waivedReason || '') : '',
    ]));
   });
   _csvDownload(`attendance_log_full_${today}.csv`, rows);
