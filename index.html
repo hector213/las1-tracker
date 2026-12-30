@@ -192,6 +192,7 @@ const ATTENDANCE_TYPES = [
  { key: 'doctors-note', label: "Called Out - Doctor's Note", points: 0, icon: 'fa-file-medical', color: '#0891b2' },
  { key: 'vuto', label: 'VUTO (Voluntary Unpaid Time Off)', points: 0, icon: 'fa-hand-paper', color: '#6366f1' },
  { key: 'paid-suspension', label: 'Paid Suspension', points: 0, icon: 'fa-user-lock', color: '#475569' },
+ { key: 'unpaid-suspension', label: 'Unpaid Suspension', points: 0, icon: 'fa-user-lock', color: '#475569' },
 ];
 const POINT_VALUES = {
  badge: { standard: 25, productivity: 50, elite: 200, 'elite-plus': 300 },
@@ -6632,7 +6633,7 @@ async function loadTodayAttendanceStats() {
  if (earlyOutTypes.has(e.type)) earlyOutIds.add(assocId);
  if (e.type?.startsWith('late')) lateIds.add(assocId);
  if (e.type === 'vuto') vutoIds.add(assocId);
- if (e.type === 'paid-suspension') suspendedIds.add(assocId);
+ if (e.type === 'paid-suspension' || e.type === 'unpaid-suspension') suspendedIds.add(assocId);
  if (e.type === 'ncns-pending' || e.type === 'call-out-pending' || e.type === 'bereavement-pending') pendingIds.add(assocId);
  });
  }));
@@ -14345,6 +14346,7 @@ body { background:#f4f6fb; font-family:'Segoe UI',sans-serif; margin:0; }
  <option value="left-early-after">Left Early (after half shift)</option>
  <option value="left-early-sick">Early Out - Sick Time Used (no point)</option>
  <option value="paid-suspension">Paid Suspension (no point)</option>
+ <option value="unpaid-suspension">Unpaid Suspension (no point)</option>
  </select>
  </div>
  <div>
@@ -16842,6 +16844,7 @@ body { background:#f4f6fb; font-family:'Segoe UI',sans-serif; margin:0; }
  <option value="doctors-note">Called Out - Doctor's Note (no point)</option>
  <option value="vuto">VUTO - Voluntary Unpaid Time Off (no point)</option>
  <option value="paid-suspension">Paid Suspension (no point)</option>
+ <option value="unpaid-suspension">Unpaid Suspension (no point)</option>
  </select>
  </div>
  <div class="mb-3" id="att-departure-wrap" style="display:none">
@@ -18523,6 +18526,7 @@ window.lb_vcpuAttCostMap = {
  'fmla-approved':      'none',        // FMLA typically unpaid or third-party
  'fmla-pending':       'none',
  'paid-suspension':    'full-shift',  // suspended with pay — we pay full shift
+ 'unpaid-suspension':  'none',        // suspended without pay — no cost
  'vuto':               'hours-only',  // went home early voluntarily — actual hours to departure only
  'left-early-before':  'hours-only',  // left before half shift, no paid time — actual hours only
  'left-early-after':   'hours-only',  // left after half shift, no paid time — actual hours only
@@ -18741,6 +18745,7 @@ function _vcpuAttLabel(type) {
  if (type === 'left-early-before' || type === 'left-early-after') return 'Left Early';
  if (type === 'vuto') return 'VUTO';
  if (type === 'paid-suspension') return 'Paid Suspension';
+ if (type === 'unpaid-suspension') return 'Unpaid Suspension';
  if (type === 'fmla-approved') return 'FMLA';
  if (type === 'bereavement-docs') return 'Bereavement';
  return type;
@@ -19044,7 +19049,7 @@ function lb_vcpuCalc() {
   const costType = att ? (window.lb_vcpuAttCostMap || {})[att.type] : null;
   if (att) {
    if (att.type === 'ncns' || att.type === 'ncns-pending' || att.type === 'bereavement-ncns') ncnsCount++;
-   else if (costType === 'none') callOutCount++;
+   else if (costType === 'none' && att.type !== 'unpaid-suspension') callOutCount++;
   }
   if (hrs > 0) { totalCost += hrs * rate; assocCount++; totalHours += hrs; }
  });
