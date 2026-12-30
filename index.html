@@ -191,6 +191,7 @@ const ATTENDANCE_TYPES = [
  { key: 'bereavement-ncns', label: 'Bereavement NCNS - No Documentation (+2 pts)', points: 2.0, icon: 'fa-ban', color: '#7c0000' },
  { key: 'doctors-note', label: "Called Out - Doctor's Note", points: 0, icon: 'fa-file-medical', color: '#0891b2' },
  { key: 'vuto', label: 'VUTO (Voluntary Unpaid Time Off)', points: 0, icon: 'fa-hand-paper', color: '#6366f1' },
+ { key: 'paid-suspension', label: 'Paid Suspension', points: 0, icon: 'fa-user-lock', color: '#475569' },
 ];
 const POINT_VALUES = {
  badge: { standard: 25, productivity: 50, elite: 200, 'elite-plus': 300 },
@@ -1863,6 +1864,7 @@ function renderDashboard() {
  else if (todayAtt === 'early') banner = { label: 'Early Out', color: '#ea580c', bg: '#ffedd5', pending: false };
  else if (todayAtt === 'late') banner = { label: 'Tardy', color: '#d97706', bg: '#fef3c7', pending: false };
  else if (todayAtt === 'vuto') banner = { label: 'VUTO', color: '#4338ca', bg: '#ede9fe', pending: false };
+ else if (todayAtt === 'suspended') banner = { label: 'Suspended', color: '#475569', bg: '#e2e8f0', pending: false };
  // Pending entries - still show as absent, add pending indicator
  if (banner && _todayPendingSet?.has(a.id)) banner.pending = true;
  else if (todayTO) banner = { label: todayTO.label, color: todayTO.color, bg: todayTO.bg };
@@ -2098,6 +2100,7 @@ function renderLeaders() {
  else if (todayAtt === 'call-out') banner = { label: 'OUT', color: '#dc2626', bg: '#fee2e2' };
  else if (todayAtt === 'early') banner = { label: 'Early Out', color: '#ea580c', bg: '#ffedd5' };
  else if (todayAtt === 'late') banner = { label: 'Tardy', color: '#d97706', bg: '#fef3c7' };
+ else if (todayAtt === 'suspended') banner = { label: 'Suspended', color: '#475569', bg: '#e2e8f0' };
  else if (todayTO) banner = { label: todayTO.label, color: todayTO.color, bg: todayTO.bg };
  return `<div class="leader-card" onclick="openProfile('${a.id}')" style="${banner ? 'border-top:3px solid '+banner.color+';' : ''}overflow:hidden">
  <div class="leader-avatar ${avatarCls}">${initials}</div>
@@ -2139,7 +2142,7 @@ function renderShiftStats(shift) {
 
  // In Building card
  const outIds = new Set([
- ...Object.keys(_todayAttMap).filter(id => ['ncns','call-out','early','doctors-note','vuto'].includes(_todayAttMap[id])),
+ ...Object.keys(_todayAttMap).filter(id => ['ncns','call-out','early','doctors-note','vuto','suspended'].includes(_todayAttMap[id])),
  ...Object.keys(_todayTimeOffMap).filter(id => shiftActive.find(a => a.id === id))
  ]);
  const inBldg = shiftActive.filter(a => !outIds.has(a.id));
@@ -6611,6 +6614,7 @@ async function loadTodayAttendanceStats() {
  const earlyOutIds = new Set();
  const lateIds = new Set();
  const vutoIds = new Set();
+ const suspendedIds = new Set();
  const pendingIds = new Set(); // absent but point/docs still pending
 
  try {
@@ -6628,6 +6632,7 @@ async function loadTodayAttendanceStats() {
  if (earlyOutTypes.has(e.type)) earlyOutIds.add(assocId);
  if (e.type?.startsWith('late')) lateIds.add(assocId);
  if (e.type === 'vuto') vutoIds.add(assocId);
+ if (e.type === 'paid-suspension') suspendedIds.add(assocId);
  if (e.type === 'ncns-pending' || e.type === 'call-out-pending' || e.type === 'bereavement-pending') pendingIds.add(assocId);
  });
  }));
@@ -6635,7 +6640,8 @@ async function loadTodayAttendanceStats() {
 
  _todayAttMap = {};
  window._todayPendingSet = pendingIds;
- [...ncnsIds].forEach(id => { _todayAttMap[id] = 'ncns'; });
+ [...suspendedIds].forEach(id => { _todayAttMap[id] = 'suspended'; });
+ [...ncnsIds].forEach(id => { if (!_todayAttMap[id]) _todayAttMap[id] = 'ncns'; });
  [...callOutIds].forEach(id => { if (!_todayAttMap[id]) _todayAttMap[id] = 'call-out'; });
  [...earlyOutIds].forEach(id => { if (!_todayAttMap[id]) _todayAttMap[id] = 'early'; });
  [...lateIds].forEach(id => { if (!_todayAttMap[id]) _todayAttMap[id] = 'late'; });
@@ -6705,7 +6711,7 @@ window.downloadActiveCSV = () => {
 window.openInBuildingList = () => {
  const leaderPos = new Set(['ops-manager', 'supervisor', 'lead']);
  const outIds = new Set([
- ...Object.keys(_todayAttMap).filter(id => _todayAttMap[id] === 'ncns' || _todayAttMap[id] === 'call-out' || _todayAttMap[id] === 'vuto'),
+ ...Object.keys(_todayAttMap).filter(id => _todayAttMap[id] === 'ncns' || _todayAttMap[id] === 'call-out' || _todayAttMap[id] === 'vuto' || _todayAttMap[id] === 'suspended'),
  ...Object.keys(_todayTimeOffMap)
  ]);
  const inBuilding = allAssociates
@@ -14338,6 +14344,7 @@ body { background:#f4f6fb; font-family:'Segoe UI',sans-serif; margin:0; }
  <option value="left-early-before">Left Early (before half shift)</option>
  <option value="left-early-after">Left Early (after half shift)</option>
  <option value="left-early-sick">Early Out - Sick Time Used (no point)</option>
+ <option value="paid-suspension">Paid Suspension (no point)</option>
  </select>
  </div>
  <div>
@@ -16834,6 +16841,7 @@ body { background:#f4f6fb; font-family:'Segoe UI',sans-serif; margin:0; }
  <option value="bereavement-ncns">Bereavement NCNS - No Documentation (+2 pts)</option>
  <option value="doctors-note">Called Out - Doctor's Note (no point)</option>
  <option value="vuto">VUTO - Voluntary Unpaid Time Off (no point)</option>
+ <option value="paid-suspension">Paid Suspension (no point)</option>
  </select>
  </div>
  <div class="mb-3" id="att-departure-wrap" style="display:none">
@@ -18514,6 +18522,7 @@ window.lb_vcpuAttCostMap = {
  'doctors-note':       'full-shift',  // doctor's note = paid sick — we pay
  'fmla-approved':      'none',        // FMLA typically unpaid or third-party
  'fmla-pending':       'none',
+ 'paid-suspension':    'full-shift',  // suspended with pay — we pay full shift
  'vuto':               'hours-only',  // went home early voluntarily — actual hours to departure only
  'left-early-before':  'hours-only',  // left before half shift, no paid time — actual hours only
  'left-early-after':   'hours-only',  // left after half shift, no paid time — actual hours only
@@ -18731,6 +18740,7 @@ function _vcpuAttLabel(type) {
  if (type === 'left-early-sick') return 'Left Early (Sick)';
  if (type === 'left-early-before' || type === 'left-early-after') return 'Left Early';
  if (type === 'vuto') return 'VUTO';
+ if (type === 'paid-suspension') return 'Paid Suspension';
  if (type === 'fmla-approved') return 'FMLA';
  if (type === 'bereavement-docs') return 'Bereavement';
  return type;
